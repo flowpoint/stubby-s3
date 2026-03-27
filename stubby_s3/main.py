@@ -8,7 +8,7 @@ from pathlib import Path
 import uvicorn
 
 from .app import create_app
-from .config import Config
+from .config import AUTH_MODES, Config
 from .db import Database
 
 
@@ -35,6 +35,12 @@ def add_config_args(parser: argparse.ArgumentParser, *, include_bind: bool = Tru
     parser.add_argument("--data-dir", default=None, help="State directory for SQLite and object files")
     parser.add_argument("--region", default=None, help="AWS region for SigV4 validation")
     parser.add_argument(
+        "--auth-mode",
+        default=None,
+        choices=AUTH_MODES,
+        help="Authentication mode: required, optional, or disabled",
+    )
+    parser.add_argument(
         "--max-clock-skew-seconds",
         type=int,
         default=None,
@@ -52,6 +58,7 @@ def resolve_config(args: argparse.Namespace) -> Config:
         bind_port=getattr(args, "port", None),
         region=args.region,
         max_clock_skew_seconds=args.max_clock_skew_seconds,
+        auth_mode=args.auth_mode,
     )
 
 

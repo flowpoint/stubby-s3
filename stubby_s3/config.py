@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+AUTH_MODES = ("required", "optional", "disabled")
+
 
 @dataclass(slots=True)
 class Config:
@@ -13,6 +15,11 @@ class Config:
     region: str = "us-east-1"
     service: str = "s3"
     max_clock_skew_seconds: int = 900
+    auth_mode: str = "required"
+
+    def __post_init__(self) -> None:
+        if self.auth_mode not in AUTH_MODES:
+            raise ValueError(f"auth_mode must be one of {', '.join(AUTH_MODES)}")
 
     @property
     def db_path(self) -> Path:
@@ -43,6 +50,7 @@ class Config:
         bind_port: int | None = None,
         region: str | None = None,
         max_clock_skew_seconds: int | None = None,
+        auth_mode: str | None = None,
     ) -> "Config":
         env_data_dir = os.getenv("STUBBY_S3_DATA_DIR", "./data")
         env_bind = os.getenv("STUBBY_S3_BIND", "127.0.0.1:9000")
@@ -54,4 +62,5 @@ class Config:
             region=region or os.getenv("STUBBY_S3_REGION", "us-east-1"),
             max_clock_skew_seconds=max_clock_skew_seconds
             or int(os.getenv("STUBBY_S3_MAX_CLOCK_SKEW", "900")),
+            auth_mode=auth_mode or os.getenv("STUBBY_S3_AUTH_MODE", "required"),
         )

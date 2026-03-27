@@ -17,7 +17,8 @@ Implemented path-style operations:
 - `DELETE /{bucket}/{key}` delete object
 - Multipart upload: create, upload part, complete, abort
 - Single byte-range GETs: `bytes=start-end`, `bytes=start-`, `bytes=-suffix`
-- AWS SigV4 header authentication for service `s3`
+- Auth modes: `required` (default), `optional`, `disabled`
+- AWS SigV4 header authentication for service `s3` when enabled
 
 ## Known limitations
 
@@ -27,6 +28,7 @@ Implemented path-style operations:
 - Only single-range GET responses are supported.
 - No `aws-chunked` streaming-signature uploads.
 - ListObjectsV2 is intentionally small; delimiter handling is basic and optimized for compatibility, not huge namespace scans.
+- `auth_mode=disabled` ignores `Authorization`, `x-amz-date`, and `x-amz-content-sha256` headers entirely.
 
 ## Layout
 
@@ -49,7 +51,14 @@ Create credentials and start the server:
 
 ```bash
 stubby-s3 create-access-key --data-dir ./data
-stubby-s3 serve --data-dir ./data --host 127.0.0.1 --port 9000 --region us-east-1
+stubby-s3 serve --data-dir ./data --host 127.0.0.1 --port 9000 --region us-east-1 --auth-mode required
+```
+
+Anonymous or mixed access:
+
+```bash
+stubby-s3 serve --data-dir ./data --auth-mode optional
+stubby-s3 serve --data-dir ./data --auth-mode disabled
 ```
 
 State lives under `./data/`:
@@ -58,6 +67,14 @@ State lives under `./data/`:
 - `objects/`: object files
 - `multipart/`: staged multipart parts
 - `tmp/`: in-progress uploads and assembly files
+
+Environment overrides:
+
+- `STUBBY_S3_DATA_DIR`
+- `STUBBY_S3_BIND`
+- `STUBBY_S3_REGION`
+- `STUBBY_S3_MAX_CLOCK_SKEW`
+- `STUBBY_S3_AUTH_MODE`
 
 ## AWS CLI example
 

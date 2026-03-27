@@ -5,6 +5,7 @@ import hmac
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode, urlsplit
@@ -82,7 +83,12 @@ def send_signed_request(
 
 @pytest.fixture
 def live_server(config: Config, db: Database):
-    app = create_app(config)
+    with running_server(create_app(config)) as url:
+        yield url
+
+
+@contextmanager
+def running_server(app):
     port = _get_free_port()
     server = uvicorn.Server(
         uvicorn.Config(

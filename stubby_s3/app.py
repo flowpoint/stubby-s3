@@ -43,6 +43,25 @@ class AppState:
     storage: Storage
 
 
+def _payload_hash(request: Request) -> str | None:
+    auth = getattr(request.state, "auth", None)
+    if auth is None:
+        return None
+    return auth.payload_hash
+
+
+def _verify_payload_hash_if_present(request: Request, actual_sha256: str, resource: str) -> None:
+    payload_hash = _payload_hash(request)
+    if payload_hash is not None:
+        verify_payload_hash(payload_hash, actual_sha256, resource)
+
+
+def _verify_empty_payload_hash_if_present(request: Request, resource: str) -> None:
+    payload_hash = _payload_hash(request)
+    if payload_hash is not None:
+        verify_empty_payload_hash(payload_hash, resource)
+
+
 def create_app(config: Config | None = None) -> FastAPI:
     config = config or Config.from_env()
     config.ensure_dirs()
@@ -58,8 +77,17 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def auth_middleware(request: Request, call_next):
         request.state.request_id = uuid.uuid4().hex[:16]
         try:
+            request.state.auth = None
             if request.url.path != "/_stubby/healthz":
-                request.state.auth = verify_sigv4(request, db, config)
+                if config.auth_mode == "required":
+                    request.state.auth = verify_sigv4(request, db, config)
+                elif config.auth_mode == "optional":
+                    if request.headers.get("authorization"):
+                        request.state.auth = verify_sigv4(request, db, config)
+                elif config.auth_mode == "disabled":
+                    request.state.auth = None
+                else:
+                    raise RuntimeError(f"Unsupported auth mode: {config.auth_mode}")
             response = await call_next(request)
         except S3Error as exc:
             response = error_response(
@@ -104,7 +132,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def create_bucket(bucket: str, request: Request) -> Response:
         validate_bucket_name(bucket)
         body = await request.body()
-        verify_payload_hash(request.state.auth.payload_hash, hashlib.sha256(body).hexdigest(), f"/{bucket}")
+        _verify_payload_hash_if_present(request, hashlib.sha256(body).hexdigest(), f"/{bucket}")
         created = db.create_bucket(bucket)
         if created is None:
             raise S3Error(
@@ -118,7 +146,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.delete("/{bucket}")
     async def delete_bucket(bucket: str, request: Request) -> Response:
         validate_bucket_name(bucket)
-        verify_empty_payload_hash(request.state.auth.payload_hash, f"/{bucket}")
+        _verify_empty_payload_hash_if_present(request, f"/{bucket}")
         outcome = db.delete_bucket(bucket)
         if outcome == "missing":
             raise S3Error("NoSuchBucket", "The specified bucket does not exist.", status_code=404, resource=f"/{bucket}")
@@ -129,7 +157,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/{bucket}")
     async def list_objects(bucket: str, request: Request) -> Response:
         validate_bucket_name(bucket)
-        verify_empty_payload_hash(request.state.auth.payload_hash, f"/{bucket}")
+        _verify_empty_payload_hash_if_present(request, f"/{bucket}")
         if request.query_params.get("list-type") != "2":
             raise S3Error(
                 "NotImplemented",
@@ -172,7 +200,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         bucket_record = get_bucket_or_404(db, bucket)
         if "uploads" in request.query_params:
             body = await request.body()
-            verify_payload_hash(request.state.auth.payload_hash, hashlib.sha256(body).hexdigest(), f"/{bucket}/{key}")
+            _verify_payload_hash_if_present(request, hashlib.sha256(body).hexdigest(), f"/{bucket}/{key}")
             upload = db.create_multipart_upload(
                 upload_id=uuid.uuid4().hex,
                 bucket_id=bucket_record.id,
@@ -184,7 +212,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         if upload_id:
             upload = get_upload_or_404(db, upload_id, bucket_record.id, bucket, key)
             body = await request.body()
-            verify_payload_hash(request.state.auth.payload_hash, hashlib.sha256(body).hexdigest(), f"/{bucket}/{key}")
+            _verify_payload_hash_if_present(request, hashlib.sha256(body).hexdigest(), f"/{bucket}/{key}")
             requested_parts = parse_complete_multipart_upload(body)
             stored_parts = {part.part_number: part for part in db.list_multipart_parts(upload_id)}
             part_paths: list[str] = []
@@ -246,7 +274,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             validate_part_number(part_number)
             get_upload_or_404(db, upload_id, bucket_record.id, bucket, key)
             written = await storage.write_chunks(request.stream(), suffix=".part")
-            verify_payload_hash(request.state.auth.payload_hash, written.sha256, f"/{bucket}/{key}")
+            _verify_payload_hash_if_present(request, written.sha256, f"/{bucket}/{key}")
             final_relpath = storage.new_part_relpath(upload_id, part_number)
             try:
                 storage.move_into_place(written.temp_relpath, final_relpath)
@@ -259,7 +287,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             return Response(status_code=200, headers={"ETag": quote_etag(written.etag)})
 
         written = await storage.write_chunks(request.stream(), suffix=".object")
-        verify_payload_hash(request.state.auth.payload_hash, written.sha256, f"/{bucket}/{key}")
+        _verify_payload_hash_if_present(request, written.sha256, f"/{bucket}/{key}")
         final_relpath = storage.new_object_relpath()
         try:
             storage.move_into_place(written.temp_relpath, final_relpath)
@@ -282,7 +310,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/{bucket}/{key:path}")
     async def get_object(bucket: str, key: str, request: Request) -> Response:
         validate_bucket_name(bucket)
-        verify_empty_payload_hash(request.state.auth.payload_hash, f"/{bucket}/{key}")
+        _verify_empty_payload_hash_if_present(request, f"/{bucket}/{key}")
         bucket_record = get_bucket_or_404(db, bucket)
         obj = get_object_or_404(db, bucket_record.id, bucket, key)
         headers = {
@@ -325,7 +353,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.head("/{bucket}/{key:path}")
     async def head_object(bucket: str, key: str, request: Request) -> Response:
         validate_bucket_name(bucket)
-        verify_empty_payload_hash(request.state.auth.payload_hash, f"/{bucket}/{key}")
+        _verify_empty_payload_hash_if_present(request, f"/{bucket}/{key}")
         bucket_record = get_bucket_or_404(db, bucket)
         obj = get_object_or_404(db, bucket_record.id, bucket, key)
         return Response(
@@ -342,7 +370,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.delete("/{bucket}/{key:path}")
     async def delete_object(bucket: str, key: str, request: Request) -> Response:
         validate_bucket_name(bucket)
-        verify_empty_payload_hash(request.state.auth.payload_hash, f"/{bucket}/{key}")
+        _verify_empty_payload_hash_if_present(request, f"/{bucket}/{key}")
         bucket_record = get_bucket_or_404(db, bucket)
         upload_id = request.query_params.get("uploadId")
         if upload_id:
