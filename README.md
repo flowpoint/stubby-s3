@@ -1,5 +1,7 @@
 # stubby-s3
 
+This is 100% vibecoded with gpt 5.4 and codex cli.
+
 `stubby-s3` is a small single-node S3-compatible object storage server built with FastAPI, SQLite, and ordinary files on disk. Object bytes never live in SQLite. Uploads stream to temporary files, then atomically move into place.
 
 ## Supported API subset
