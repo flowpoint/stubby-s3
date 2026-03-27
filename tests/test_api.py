@@ -71,6 +71,27 @@ def test_list_objects_v2_and_pagination(live_server, credentials):
     assert next_keys == ["nested/charlie.txt"]
 
 
+def test_list_objects_v1_with_bucket_trailing_slash_and_encoding(live_server, credentials):
+    assert send_signed_request(live_server, credentials, "PUT", "/v1-bucket").status_code == 200
+    assert send_signed_request(live_server, credentials, "PUT", "/v1-bucket/plain.txt", body=b"1").status_code == 200
+    assert send_signed_request(live_server, credentials, "PUT", "/v1-bucket/folder/a b.txt", body=b"2").status_code == 200
+
+    response = send_signed_request(
+        live_server,
+        credentials,
+        "GET",
+        "/v1-bucket/",
+        params={"prefix": "folder/", "max-keys": "250", "encoding-type": "url"},
+    )
+    assert response.status_code == 200
+    root = ET.fromstring(response.content)
+    ns = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+    assert root.findtext("./s3:EncodingType", namespaces=ns) == "url"
+    assert root.findtext("./s3:Prefix", namespaces=ns) == "folder/"
+    keys = [node.text for node in root.findall("./s3:Contents/s3:Key", ns)]
+    assert keys == ["folder/a%20b.txt"]
+
+
 def test_single_range_get(live_server, credentials):
     assert send_signed_request(live_server, credentials, "PUT", "/range-bucket").status_code == 200
     payload = b"0123456789"

@@ -10,6 +10,7 @@ Implemented path-style operations:
 
 - `PUT /{bucket}` create bucket
 - `DELETE /{bucket}` delete an empty bucket
+- `GET /{bucket}` list objects v1
 - `GET /{bucket}?list-type=2` list objects v2
 - `PUT /{bucket}/{key}` put object
 - `GET /{bucket}/{key}` get object
@@ -28,6 +29,7 @@ Implemented path-style operations:
 - Only single-range GET responses are supported.
 - No `aws-chunked` streaming-signature uploads.
 - ListObjectsV2 is intentionally small; delimiter handling is basic and optimized for compatibility, not huge namespace scans.
+- ListObjects V1 is implemented for compatibility, including `marker`, `delimiter`, `max-keys`, and `encoding-type=url`.
 - `auth_mode=disabled` ignores `Authorization`, `x-amz-date`, and `x-amz-content-sha256` headers entirely.
 
 ## Layout

@@ -21,6 +21,7 @@ from .s3_api import (
     parse_complete_multipart_upload,
     parse_single_range,
     validate_bucket_name,
+    validate_encoding_type,
     validate_part_number,
     verify_empty_payload_hash,
     verify_payload_hash,
@@ -31,6 +32,7 @@ from .xmlresp import (
     error_response,
     http_timestamp,
     initiate_multipart_upload_response,
+    list_objects_v1_response,
     list_objects_v2_response,
     quote_etag,
 )
@@ -60,6 +62,17 @@ def _verify_empty_payload_hash_if_present(request: Request, resource: str) -> No
     payload_hash = _payload_hash(request)
     if payload_hash is not None:
         verify_empty_payload_hash(payload_hash, resource)
+
+
+def _parse_max_keys(request: Request, resource: str) -> int:
+    max_keys_raw = request.query_params.get("max-keys", "1000")
+    try:
+        max_keys = int(max_keys_raw)
+    except ValueError as exc:
+        raise S3Error("InvalidArgument", "max-keys must be an integer.", status_code=400, resource=resource) from exc
+    if max_keys < 0:
+        raise S3Error("InvalidArgument", "max-keys must be non-negative.", status_code=400, resource=resource)
+    return min(max_keys, 1000)
 
 
 def create_app(config: Config | None = None) -> FastAPI:
@@ -154,34 +167,46 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise S3Error("BucketNotEmpty", "The bucket you tried to delete is not empty.", status_code=409, resource=f"/{bucket}")
         return Response(status_code=204)
 
-    @app.get("/{bucket}")
-    async def list_objects(bucket: str, request: Request) -> Response:
+    async def _list_bucket(bucket: str, request: Request) -> Response:
         validate_bucket_name(bucket)
         _verify_empty_payload_hash_if_present(request, f"/{bucket}")
-        if request.query_params.get("list-type") != "2":
-            raise S3Error(
-                "NotImplemented",
-                "Only ListObjectsV2 is implemented. Use ?list-type=2.",
-                status_code=501,
-                resource=f"/{bucket}",
-            )
         bucket_record = get_bucket_or_404(db, bucket)
         prefix = request.query_params.get("prefix", "")
         delimiter = request.query_params.get("delimiter")
+        encoding_type = validate_encoding_type(request.query_params.get("encoding-type"))
+        max_keys = _parse_max_keys(request, f"/{bucket}")
+        list_type = request.query_params.get("list-type")
+
+        if list_type is None:
+            marker = request.query_params.get("marker")
+            objects = db.list_objects(bucket_record.id, prefix=prefix, after_key=marker)
+            page = build_list_page(
+                objects=objects,
+                prefix=prefix,
+                delimiter=delimiter,
+                max_keys=max_keys,
+                after_key=marker,
+                continuation_token=None,
+                start_after=None,
+                marker=marker,
+                encoding_type=encoding_type,
+            )
+            return list_objects_v1_response(bucket, page)
+
+        if list_type != "2":
+            raise S3Error(
+                "InvalidArgument",
+                "list-type must be 2 when provided.",
+                status_code=400,
+                resource=f"/{bucket}",
+            )
+
         start_after = request.query_params.get("start-after")
         continuation_token = request.query_params.get("continuation-token")
         if continuation_token:
             after_key = decode_continuation_token(continuation_token)
         else:
             after_key = start_after
-        max_keys_raw = request.query_params.get("max-keys", "1000")
-        try:
-            max_keys = int(max_keys_raw)
-        except ValueError as exc:
-            raise S3Error("InvalidArgument", "max-keys must be an integer.", status_code=400, resource=f"/{bucket}") from exc
-        if max_keys < 0:
-            raise S3Error("InvalidArgument", "max-keys must be non-negative.", status_code=400, resource=f"/{bucket}")
-        max_keys = min(max_keys, 1000)
         objects = db.list_objects(bucket_record.id, prefix=prefix, after_key=after_key)
         page = build_list_page(
             objects=objects,
@@ -191,8 +216,18 @@ def create_app(config: Config | None = None) -> FastAPI:
             after_key=after_key,
             continuation_token=continuation_token,
             start_after=start_after,
+            marker=None,
+            encoding_type=encoding_type,
         )
         return list_objects_v2_response(bucket, page)
+
+    @app.get("/{bucket}")
+    async def list_objects(bucket: str, request: Request) -> Response:
+        return await _list_bucket(bucket, request)
+
+    @app.get("/{bucket}/")
+    async def list_objects_with_slash(bucket: str, request: Request) -> Response:
+        return await _list_bucket(bucket, request)
 
     @app.post("/{bucket}/{key:path}")
     async def object_post(bucket: str, key: str, request: Request) -> Response:

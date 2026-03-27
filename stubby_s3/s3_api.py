@@ -155,6 +155,8 @@ def build_list_page(
     after_key: str | None,
     continuation_token: str | None,
     start_after: str | None,
+    marker: str | None,
+    encoding_type: str | None,
 ) -> ListPage:
     contents: list[ObjectRecord] = []
     common_prefixes: list[str] = []
@@ -179,6 +181,9 @@ def build_list_page(
             continuation_token=continuation_token,
             next_continuation_token=next_token,
             start_after=start_after,
+            marker=marker,
+            next_marker=after_key,
+            encoding_type=encoding_type,
         )
 
     index = 0
@@ -223,6 +228,9 @@ def build_list_page(
         continuation_token=continuation_token,
         next_continuation_token=next_token,
         start_after=start_after,
+        marker=marker,
+        next_marker=last_emitted_key if truncated else None,
+        encoding_type=encoding_type,
     )
 
 
@@ -255,6 +263,14 @@ def parse_complete_multipart_upload(body: bytes) -> list[CompletedPart]:
 def validate_part_number(part_number: int) -> None:
     if not 1 <= part_number <= 10000:
         raise S3Error("InvalidArgument", "partNumber must be between 1 and 10000.", status_code=400)
+
+
+def validate_encoding_type(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value != "url":
+        raise S3Error("InvalidArgument", "encoding-type must be url when provided.", status_code=400)
+    return value
 
 
 def _child_text(element: ET.Element, local_name: str) -> str:

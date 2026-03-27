@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import formatdate
-from typing import Iterable
+from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
 from fastapi.responses import Response
@@ -25,6 +25,9 @@ class ListPage:
     continuation_token: str | None
     next_continuation_token: str | None
     start_after: str | None
+    marker: str | None
+    next_marker: str | None
+    encoding_type: str | None
 
 
 def quote_etag(etag: str) -> str:
@@ -72,31 +75,66 @@ def error_response(
     return xml_response(root, status_code=status_code)
 
 
+def _encode_list_value(value: str, encoding_type: str | None) -> str:
+    if encoding_type == "url":
+        return quote(value, safe="/")
+    return value
+
+
 def list_objects_v2_response(bucket_name: str, page: ListPage) -> Response:
     root = ET.Element("ListBucketResult", xmlns=S3_NAMESPACE)
     ET.SubElement(root, "Name").text = bucket_name
-    ET.SubElement(root, "Prefix").text = page.prefix
+    ET.SubElement(root, "Prefix").text = _encode_list_value(page.prefix, page.encoding_type)
     if page.delimiter is not None:
-        ET.SubElement(root, "Delimiter").text = page.delimiter
+        ET.SubElement(root, "Delimiter").text = _encode_list_value(page.delimiter, page.encoding_type)
     ET.SubElement(root, "MaxKeys").text = str(page.max_keys)
     ET.SubElement(root, "KeyCount").text = str(page.key_count)
     ET.SubElement(root, "IsTruncated").text = str(page.is_truncated).lower()
+    if page.encoding_type:
+        ET.SubElement(root, "EncodingType").text = page.encoding_type
     if page.continuation_token:
-        ET.SubElement(root, "ContinuationToken").text = page.continuation_token
+        ET.SubElement(root, "ContinuationToken").text = _encode_list_value(page.continuation_token, page.encoding_type)
     if page.next_continuation_token:
-        ET.SubElement(root, "NextContinuationToken").text = page.next_continuation_token
+        ET.SubElement(root, "NextContinuationToken").text = _encode_list_value(page.next_continuation_token, page.encoding_type)
     if page.start_after:
-        ET.SubElement(root, "StartAfter").text = page.start_after
+        ET.SubElement(root, "StartAfter").text = _encode_list_value(page.start_after, page.encoding_type)
     for obj in page.contents:
         contents = ET.SubElement(root, "Contents")
-        ET.SubElement(contents, "Key").text = obj.key
+        ET.SubElement(contents, "Key").text = _encode_list_value(obj.key, page.encoding_type)
         ET.SubElement(contents, "LastModified").text = s3_timestamp(obj.mtime)
         ET.SubElement(contents, "ETag").text = quote_etag(obj.etag)
         ET.SubElement(contents, "Size").text = str(obj.size)
         ET.SubElement(contents, "StorageClass").text = "STANDARD"
     for prefix in page.common_prefixes:
         common = ET.SubElement(root, "CommonPrefixes")
-        ET.SubElement(common, "Prefix").text = prefix
+        ET.SubElement(common, "Prefix").text = _encode_list_value(prefix, page.encoding_type)
+    return xml_response(root)
+
+
+def list_objects_v1_response(bucket_name: str, page: ListPage) -> Response:
+    root = ET.Element("ListBucketResult", xmlns=S3_NAMESPACE)
+    ET.SubElement(root, "Name").text = bucket_name
+    ET.SubElement(root, "Prefix").text = _encode_list_value(page.prefix, page.encoding_type)
+    if page.marker is not None:
+        ET.SubElement(root, "Marker").text = _encode_list_value(page.marker, page.encoding_type)
+    ET.SubElement(root, "MaxKeys").text = str(page.max_keys)
+    if page.delimiter is not None:
+        ET.SubElement(root, "Delimiter").text = _encode_list_value(page.delimiter, page.encoding_type)
+    if page.encoding_type:
+        ET.SubElement(root, "EncodingType").text = page.encoding_type
+    ET.SubElement(root, "IsTruncated").text = str(page.is_truncated).lower()
+    if page.next_marker is not None:
+        ET.SubElement(root, "NextMarker").text = _encode_list_value(page.next_marker, page.encoding_type)
+    for obj in page.contents:
+        contents = ET.SubElement(root, "Contents")
+        ET.SubElement(contents, "Key").text = _encode_list_value(obj.key, page.encoding_type)
+        ET.SubElement(contents, "LastModified").text = s3_timestamp(obj.mtime)
+        ET.SubElement(contents, "ETag").text = quote_etag(obj.etag)
+        ET.SubElement(contents, "Size").text = str(obj.size)
+        ET.SubElement(contents, "StorageClass").text = "STANDARD"
+    for prefix in page.common_prefixes:
+        common = ET.SubElement(root, "CommonPrefixes")
+        ET.SubElement(common, "Prefix").text = _encode_list_value(prefix, page.encoding_type)
     return xml_response(root)
 
 
